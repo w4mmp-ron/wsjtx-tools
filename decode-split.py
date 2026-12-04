@@ -13,7 +13,7 @@ Left list = local: your own country (from MyCall in WSJT-X and cty.dat), or with
 Colours:  CQ = green   new country (never worked) = red
           new country on this band = orange   your call in the message = yellow
           call already worked on this band = grey text ("Hide worked" hides those)
-Double-click a line = same as a double-click in WSJT-X (it calls that station).
+Click a line = same as a double-click in WSJT-X (it calls that station).
 Erasing Band Activity in WSJT-X clears both lists here too, and with "Clear each
 period" ticked the lists start fresh with the first decode of each new period.
 """
@@ -647,6 +647,7 @@ class App:
         self.wsjtx_addr = None
         self.wsjtx_id = "WSJT-X"
         self.rows = {}           # tree item -> decode dict
+        self.seq = 0             # line ids unique across BOTH lists
         self.store = []          # recent decodes, for re-filtering
         self.last_packet = 0.0
         self.cq_only = tk.BooleanVar(value=False)
@@ -749,7 +750,7 @@ class App:
         for tag, bg in BG.items():
             tree.tag_configure(tag, background=bg)
         tree.tag_configure("worked", foreground=WORKED_FG)
-        tree.bind("<Double-1>", lambda e, t=tree: self.reply(t))
+        tree.bind("<Button-1>", lambda e, t=tree: self.click(t, e))
         pane.add(frame, weight=1)
         return tree
 
@@ -1057,7 +1058,11 @@ class App:
                 if self.rows[k]["snr"] < d["snr"]:
                     pos = i
                     break
-        item = tree.insert("", pos, values=vals, tags=d["tags"])
+        # Own id: each Treeview counts I001, I002... by itself, so the two
+        # lists would share ids and self.rows would mix them up.
+        self.seq += 1
+        iid = ("us%d" if tree is self.us else "dx%d") % self.seq
+        item = tree.insert("", pos, iid=iid, values=vals, tags=d["tags"])
         self.rows[item] = d
         kids = tree.get_children()
         for old in kids[MAX_ROWS:]:
@@ -1147,10 +1152,18 @@ class App:
         self.hq_status.config(text=self.hamqth.summary())
         self.root.after(1000, self.tick)
 
-    # -- double-click -> WSJT-X Reply
-    def reply(self, tree):
-        sel = tree.focus()
-        d = self.rows.get(sel)
+    # -- click -> WSJT-X Reply
+    def click(self, tree, event):
+        # Read the row under the mouse: on a single click the selection
+        # has not moved yet. Headings and empty space are ignored.
+        if tree.identify_region(event.x, event.y) not in ("cell", "tree"):
+            return
+        row = tree.identify_row(event.y)
+        if row:
+            self.reply(row)
+
+    def reply(self, row):
+        d = self.rows.get(row)
         if not d or not self.wsjtx_addr:
             return
         pkt = struct.pack(">III", MAGIC, 2, 4) + put_utf8(self.wsjtx_id)

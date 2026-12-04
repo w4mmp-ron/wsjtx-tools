@@ -119,7 +119,7 @@ Colours:
 
 A row under the buttons shows the same colours as a legend.
 
-- **Double-click** a line: the same as a double-click in WSJT-X. It calls that station.
+- **Click** a line: the same as a double-click in WSJT-X. It calls that station.
 - **CQ / 73 only**: shows CQs and messages ending in 73 or RR73 (good for tail-ending; the call in the list is the station just finishing), plus anything with your call.
 - **New countries only**: just the red and orange lines.
 - **Hide worked**: hides calls already worked on the current band (the grey ones). A message with your call in it is always shown.
@@ -141,7 +141,7 @@ The callbook and the HamQTH answers are kept in `~/.local/share/decode-split/` (
 
 File > Settings > Reporting:
 - **UDP Server** `127.0.0.1`, **UDP Server port number** `2237` (the WSJT-X default).
-- **Accept UDP requests** ticked (needed for the double-click).
+- **Accept UDP requests** ticked (needed for clicking a line to call a station).
 
 decode-split reads these from WSJT-X's settings when it starts, so there is nothing to set in decode-split itself. The top line of the window shows what it uses, for example `[unicast 127.0.0.1:2237]`.
 
@@ -155,7 +155,7 @@ With `127.0.0.1` only one program can listen. If the window says "Address alread
 4. Close decode-split and start it again. The top line shows `[multicast 224.0.0.1:2237]` once decodes arrive.
 5. Set the other programs to listen to the same address and port (look for "multicast" in their settings). A program that has no multicast setting can't share; it stops getting data when WSJT-X is on multicast.
 
-Double-click still works: the reply goes straight back to WSJT-X. To go back, set UDP Server to `127.0.0.1` again, then restart WSJT-X and decode-split.
+Clicking a line still works: the reply goes straight back to WSJT-X. To go back, set UDP Server to `127.0.0.1` again, then restart WSJT-X and decode-split.
 
 The countries come from WSJT-X's own `cty.dat`, and worked-before from your WSJT-X log (`~/.local/share/WSJT-X/wsjtx_log.adi`): a call counts as worked on a band when the log has a contact with that call on that band, any mode. Contacts you log while decode-split is running count straight away. The window size and the tick boxes are kept in `~/.config/decode-split.json`.
 
