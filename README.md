@@ -119,7 +119,7 @@ Colours:
 
 A row under the buttons shows the same colours as a legend.
 
-- **Click** a line: the same as a double-click in WSJT-X. It calls that station.
+- **Click** a line: the same as a double-click in WSJT-X. It calls that station. On Windows, WSJT-X comes to the front for a moment and decode-split goes back on top; otherwise WSJT-X flashes its taskbar button on every call, which pops up an auto-hide taskbar.
 - **CQ / 73 only**: shows CQs and messages ending in 73 or RR73 (good for tail-ending; the call in the list is the station just finishing), plus anything with your call.
 - **New countries only**: just the red and orange lines.
 - **Hide worked**: hides calls already worked on the current band (the grey ones). A message with your call in it is always shown.

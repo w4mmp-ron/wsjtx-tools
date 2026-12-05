@@ -1296,10 +1296,89 @@ class App:
         pkt += struct.pack(">IidI", d["ms"], d["snr"], d["dt"], d["df"])
         pkt += put_utf8(d["mode"]) + put_utf8(d["msg"])
         pkt += struct.pack(">BB", 1 if d["low"] else 0, 0)
+        if WINDOWS:
+            wsjtx_to_front()          # no taskbar flash (see wsjtx_to_front)
         try:
             self.sock.sendto(pkt, self.wsjtx_addr)
         except OSError:
             pass
+        if WINDOWS:
+            self.root.after(500, self.back_to_front)
+            for ms in (150, 400, 1000):
+                self.root.after(ms, stop_wsjtx_flash)
+
+    def back_to_front(self):
+        """Our window in front again after a call request (Windows only)."""
+        try:
+            import ctypes
+            ctypes.windll.user32.SetForegroundWindow(int(self.root.wm_frame(), 16))
+        except Exception:
+            pass
+
+
+def wsjtx_windows():
+    """[(hwnd, title)] of the visible WSJT-X windows (Windows only)."""
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+
+    def is_wsjtx(hwnd):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        h = kernel32.OpenProcess(0x1000, False, pid.value)       # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            buf = ctypes.create_unicode_buffer(520)
+            size = wintypes.DWORD(len(buf))
+            if not kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                return False
+            return os.path.basename(buf.value).lower() == "wsjtx.exe"
+        finally:
+            kernel32.CloseHandle(h)
+
+    found = []
+
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and is_wsjtx(hwnd):
+            t = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, t, 256)
+            found.append((hwnd, t.value))
+        return True
+    user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
+    return found
+
+
+def wsjtx_to_front():
+    """Put WSJT-X's main window in front. Done just before a call request: WSJT-X
+    flashes its taskbar button on every call request unless it is the active window,
+    and the flash pops up an auto-hide taskbar. Windows lets us do this because the
+    user just clicked in our window."""
+    try:
+        import ctypes
+        wins = wsjtx_windows()
+        main = [h for h, t in wins if "Graph" not in t and "Astronomical" not in t]
+        if main:
+            ctypes.windll.user32.SetForegroundWindow(main[0])
+    except Exception:
+        pass
+
+
+def stop_wsjtx_flash():
+    """Stop the taskbar flash of every WSJT-X window (Windows only)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class FLASHWINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND),
+                        ("dwFlags", wintypes.DWORD), ("uCount", wintypes.UINT),
+                        ("dwTimeout", wintypes.DWORD)]
+        for hwnd, _ in wsjtx_windows():
+            info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0, 0, 0)   # 0 = FLASHW_STOP
+            ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+    except Exception:
+        pass
 
 
 def main():
