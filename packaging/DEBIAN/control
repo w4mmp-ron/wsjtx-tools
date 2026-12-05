@@ -1,5 +1,5 @@
 Package: wsjtx-tools
-Version: 1.6.2
+Version: 1.7.0
 Section: hamradio
 Priority: optional
 Architecture: all
@@ -18,4 +18,4 @@ Description: WSJT-X helpers: HRDLog.net upload and local / DX decode window
  to call a station. Follows the WSJT-X UDP Server
  setting: 127.0.0.1 (default), or a multicast group such as 224.0.0.1 to share
  WSJT-X with other programs. Shows names: US from the FCC callbook
- (downloaded and updated weekly), DX from HamQTH.com (free account).
+ (downloaded and updated weekly), DX from HamQTH.com or QRZ.com (free account).

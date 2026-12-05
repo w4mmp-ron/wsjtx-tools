@@ -67,7 +67,7 @@ The config file holds:
 
 The seen list, the queue of contacts waiting to go, and the log are in `~/.local/state/hrdlog-upload/`.
 
-**Names:** WSJT-X logs no name. If decode-split is installed and has looked the call up (see [Names](#names-us-callbook-and-hamqth)), hrdlog-upload adds `NAME`, `QTH` (city) and `STATE` to the record before sending it, and the log line shows the name, for example `new contact K8NWN|... (Michael Koster)`. Fields the record already has are left alone. Without decode-split it sends the record as before.
+**Names:** WSJT-X logs no name. If decode-split is installed and has looked the call up (see [Names](#names-us-callbook-hamqth-or-qrzcom)), hrdlog-upload adds `NAME`, `QTH` (city) and `STATE` to the record before sending it, and the log line shows the name, for example `new contact K8NWN|... (Michael Koster)`. Fields the record already has are left alone. Without decode-split it sends the record as before.
 
 **After an upgrade** of the package: `systemctl --user daemon-reload` and `systemctl --user restart hrdlog-upload`.
 
@@ -127,15 +127,15 @@ A row under the buttons shows the same colours as a legend.
 - **Sort by dB**: strongest signal on top in both lists; clicking the dB column heading does the same. Off = newest on top.
 - **Clear**, or **Erase** under Band Activity in WSJT-X, empties both lists.
 
-### Names (US callbook and HamQTH)
+### Names (US callbook, HamQTH or QRZ.com)
 
 **US calls** come from the FCC amateur licence file. The first time decode-split starts it downloads it (about 190 MB, a few minutes) and builds a local callbook (about 75 MB, 820,000 calls) with name, city, state and licence class. The status line next to the buttons shows the progress and then the date of the FCC data.
 - **Update US callbook**: download it again now.
 - **Weekly update** (on by default): once a day decode-split asks the FCC whether a newer file is out (the FCC publishes one each week) and downloads it only if so.
 
-**DX calls** come from [HamQTH.com](https://www.hamqth.com), a free callbook. Make a free account there, then click **HamQTH** in decode-split, type your HamQTH callsign and password, tick **Use HamQTH** and click **Save**. To be kind to HamQTH, decode-split only asks about stations worth knowing: a station calling you (at once), a new country or band, or a CQ, and only once it has been decoded twice within 10 minutes. It asks one call at a time, and remembers the answers for 30 days (7 days for "not found"), so the names fill in over the first few hours. Data provided by HamQTH.com.
+**DX calls** come from [HamQTH.com](https://www.hamqth.com) or [QRZ.com](https://www.qrz.com), your choice. A free account works at both (a free QRZ.com account gives name, city, state and country). Click **Lookup** in decode-split, pick **HamQTH** or **QRZ.com**, type that site's callsign and password, tick **Look up names** and click **Save**. If QRZ.com says your daily lookups are used up, decode-split stops asking it until 00:00 UTC and uses HamQTH meanwhile, if you saved a HamQTH login too. To be kind to both sites, decode-split only asks about stations worth knowing: a station calling you (at once), a new country or band, or a CQ, and only once it has been decoded twice within 10 minutes. It asks one call at a time, and remembers the answers for 30 days (7 days for "not found"), so the names fill in over the first few hours. Data provided by HamQTH.com / QRZ.com.
 
-The callbook and the HamQTH answers are kept in `~/.local/share/decode-split/` (Windows: `%LOCALAPPDATA%\decode-split\`). The HamQTH password is kept in decode-split's settings file (readable only by you on Linux).
+The callbook and the lookup answers are kept in `~/.local/share/decode-split/` (Windows: `%LOCALAPPDATA%\decode-split\`). The HamQTH / QRZ.com passwords are kept in decode-split's settings file (readable only by you on Linux).
 
 ### WSJT-X settings it needs
 

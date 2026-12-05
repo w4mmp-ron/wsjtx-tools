@@ -33,6 +33,7 @@ import tkinter as tk
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from tkinter import ttk
 
@@ -59,6 +60,10 @@ FCC_URL = "https://data.fcc.gov/download/pub/uls/complete/l_amat.zip"
 USER_AGENT = "decode-split/1.6.0 (+https://github.com/w4mmp-ron/wsjtx-tools)"
 CACHE = os.path.join(DATA_DIR, "lookup_cache.db")
 HAMQTH_URL = "https://www.hamqth.com/api/v2/"
+QRZ_URL = "https://xmldata.qrz.com/xml/current/"
+QRZ_AGENT = "decode-split-1.7.0"
+SERVICES = {"hamqth": "HamQTH", "qrz": "QRZ.com"}
+CREDIT = {"hamqth": "Data provided by HamQTH.com", "qrz": "Data from QRZ.com"}
 CHECK_EVERY = 24 * 3600      # "Weekly update": ask the FCC once a day whether a new file is out
 CTY = os.path.join(WSJTX_DIR, "cty.dat")
 ADIF = os.path.join(WSJTX_DIR, "wsjtx_log.adi")
@@ -379,14 +384,19 @@ class Callbook:
             raise OSError("only %d calls in the FCC file, kept the old callbook" % count)
 
 
-# ----------------------------------------------------------------------------- HamQTH (online)
+# ----------------------------------------------------------------------------- HamQTH / QRZ.com (online)
 
 class LoginError(Exception):
     pass
 
 
-class HamQTH:
-    """Names for calls the FCC file doesn't have, from HamQTH.com (free account needed).
+class LimitError(Exception):
+    """QRZ.com says this account has used up its lookups for today."""
+
+
+class Lookup:
+    """Names for calls the FCC file doesn't have, from HamQTH.com or QRZ.com (an account
+    is needed; free ones work at both).
 
     One background thread does the lookups, most important first, a few a second.
     Every answer goes into a cache file (lookup_cache.db), so each station is asked
@@ -395,18 +405,34 @@ class HamQTH:
     FOUND_DAYS, MISSING_DAYS = 30, 7
 
     def __init__(self):
-        self.user, self.password, self.on = "", "", False
+        self.service, self.on = "hamqth", False
+        self.logins = {"hamqth": ("", ""), "qrz": ("", "")}   # service -> (user, password)
         self.names = {}          # call -> (name, state, found, fetched, city); window thread
+        self.source = {}         # call -> service that answered (from the cache)
         self.pending = {}        # call -> [priority, last decoded]; shared, under lock
         self.inflight = set()
         self.lock = threading.Lock()
-        self.results = queue.Queue()     # (call, row) for the window thread
+        self.results = queue.Queue()     # (call, row, service) for the window thread
         self.wake = threading.Event()
-        self.token, self.token_until = None, 0.0
+        self.token, self.token_until = None, 0.0     # HamQTH login token
+        self.qrz_key = None                            # QRZ.com session key
+        self.limit_until = 0.0   # QRZ.com daily limit reached: no QRZ asks before this
         self.msg = ""
         self.stopped = False     # wrong password: wait for new settings
         self.load()
         threading.Thread(target=self.run, daemon=True).start()
+
+    @property
+    def label(self):
+        return SERVICES[self.service]
+
+    @property
+    def user(self):
+        return self.logins[self.service][0]
+
+    @property
+    def password(self):
+        return self.logins[self.service][1]
 
     def connect(self):
         os.makedirs(DATA_DIR, exist_ok=True)
@@ -423,11 +449,13 @@ class HamQTH:
         try:
             db = self.connect()
             now = time.time()
-            for call, name, state, found, fetched, qth in db.execute(
-                    "SELECT callsign, name, state, found, fetched_at, qth FROM lookup_cache"):
+            for call, source, name, state, found, fetched, qth in db.execute(
+                    "SELECT callsign, source, name, state, found, fetched_at, qth "
+                    "FROM lookup_cache"):
                 row = (name or "", state or "", found, fetched, qth)
                 if self.fresh(row, now):
                     self.names[call] = row
+                    self.source[call] = source or "hamqth"
             db.close()
         except (OSError, sqlite3.Error):
             pass
@@ -455,18 +483,41 @@ class HamQTH:
                 self.pending[call] = [prio, time.time()]
         self.wake.set()
 
-    def configure(self, user, password, on):
-        self.user, self.password, self.on = user, password, on
-        self.token, self.stopped, self.msg = None, False, ""
+    def configure(self, service, logins, on):
+        self.service = service if service in SERVICES else "hamqth"
+        self.logins = dict(logins)
+        self.on = on
+        # "not found" at the other service: give this one a chance to find it
+        for call in [c for c, r in self.names.items()
+                     if not r[2] and self.source.get(c) != self.service]:
+            del self.names[call]
+        self.token, self.qrz_key, self.limit_until = None, None, 0.0
+        self.stopped, self.msg = False, ""
         self.wake.set()
+
+    def has_login(self, service):
+        return bool(self.logins[service][0] and self.logins[service][1])
+
+    def limited(self):
+        return self.service == "qrz" and time.time() < self.limit_until
+
+    def active(self):
+        """The service to ask now, or None: HamQTH stands in while QRZ.com's daily
+        limit is reached, if a HamQTH login is saved."""
+        if self.limited():
+            return "hamqth" if self.has_login("hamqth") else None
+        return self.service if self.has_login(self.service) else None
 
     def summary(self):
         if not self.on:
-            return "HamQTH: off"
+            return "Lookup: off"
         if not self.user or not self.password:
-            return "HamQTH: no login set"
-        return self.msg or "HamQTH: %s names" % "{:,}".format(
-            sum(1 for r in self.names.values() if r[2]))
+            return "%s: no login set" % self.label
+        if self.limited() and not self.stopped:
+            return "QRZ.com: daily lookup limit reached, back at 00:00 UTC%s" % (
+                " (using HamQTH)" if self.has_login("hamqth") else "")
+        return self.msg or "%s: %s names" % (self.label, "{:,}".format(
+            sum(1 for r in self.names.values() if r[2])))
 
     # -- lookup thread
     def run(self):
@@ -474,7 +525,7 @@ class HamQTH:
         while True:
             self.wake.wait(5)
             self.wake.clear()
-            while self.on and not self.stopped and self.user and self.password:
+            while self.on and not self.stopped and self.active():
                 with self.lock:
                     now = time.time()
                     for c, (prio, seen) in list(self.pending.items()):
@@ -486,35 +537,49 @@ class HamQTH:
                                key=lambda c: (self.pending[c][0], -self.pending[c][1]))
                     del self.pending[call]
                     self.inflight.add(call)
+                service = self.active()
+                label = SERVICES[service]
                 try:
-                    name, state, found, city = self.lookup(call)
+                    if service == "qrz":
+                        name, state, found, city = self.qrz_lookup(call)
+                    else:
+                        name, state, found, city = self.hamqth_lookup(call)
                     row = (name, state, found, time.time(), city)
                     try:
                         db = db or self.connect()
                         db.execute("INSERT OR REPLACE INTO lookup_cache (callsign, source, name, "
                                    "state, found, fetched_at, qth) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                   (call, "hamqth") + row)
+                                   (call, service) + row)
                         db.commit()
                     except (OSError, sqlite3.Error):
                         pass
-                    self.results.put((call, row))
+                    self.results.put((call, row, service))
                     self.msg = ""
                     time.sleep(0.3)                           # a few a second at most
+                except LimitError:
+                    # stop asking QRZ.com until the next UTC day; this call waits its turn
+                    self.limit_until = (time.time() // 86400 + 1) * 86400
+                    with self.lock:
+                        self.inflight.discard(call)
+                    self.want(call, 1)
                 except LoginError as e:
                     self.stopped, self.msg = True, str(e)
-                except Exception as e:                        # no internet, HamQTH down ...
+                except Exception as e:                        # no internet, service down ...
                     # don't ask for this call again for an hour; wait a minute
                     self.results.put((call, ("", "", 0,
-                                             time.time() - self.MISSING_DAYS * 86400 + 3600, "")))
-                    self.msg = "HamQTH: no answer (%s), trying again in a minute" % (
-                        str(e)[:60] or type(e).__name__)
+                                             time.time() - self.MISSING_DAYS * 86400 + 3600, ""),
+                                      service))
+                    self.msg = "%s: no answer (%s), trying again in a minute" % (
+                        label, str(e)[:60] or type(e).__name__)
                     time.sleep(60)
                 finally:
                     with self.lock:
                         self.inflight.discard(call)
 
-    def login(self):
-        body = json.dumps({"callsign": self.user, "password": self.password}).encode()
+    # -- HamQTH.com: JSON, a login token that lasts an hour
+    def hamqth_login(self):
+        user, password = self.logins["hamqth"]
+        body = json.dumps({"callsign": user, "password": password}).encode()
         req = urllib.request.Request(HAMQTH_URL + "login", data=body, headers={
             "Content-Type": "application/json", "Accept": "application/json",
             "User-Agent": USER_AGENT})
@@ -523,18 +588,18 @@ class HamQTH:
                 j = json.load(r)
         except urllib.error.HTTPError as e:
             if e.code in (401, 422):
-                raise LoginError("HamQTH: wrong callsign or password (click HamQTH)")
+                raise LoginError("HamQTH: wrong callsign or password (click Lookup)")
             if e.code == 429:
                 raise LoginError("HamQTH: too many wrong passwords, wait and try again later")
             raise
         self.token = j["token"]
         self.token_until = time.time() + int(j.get("expiresIn", 3600))
 
-    def lookup(self, call):
+    def hamqth_lookup(self, call):
         """(name, state, 1, city) or ("", "", 0, "") when HamQTH has no record."""
         for attempt in (1, 2):
             if not self.token or time.time() > self.token_until - 300:
-                self.login()                                  # a login lasts one hour
+                self.hamqth_login()                           # a login lasts one hour
             url = "%scallbook/%s?app=decode-split" % (HAMQTH_URL, urllib.parse.quote(call))
             req = urllib.request.Request(url, headers={
                 "Authorization": "Bearer " + self.token, "Accept": "application/json",
@@ -553,6 +618,49 @@ class HamQTH:
             state = (j.get("region") or {}).get("usState") or ""
             city = j.get("qth") or (j.get("address") or {}).get("city") or ""
             return name.strip(), state.strip(), 1, city.strip()
+        return "", "", 0, ""
+
+    # -- QRZ.com: XML, a session key; a free account gets name, city, state and country
+    def qrz_ask(self, params):
+        """POST to the QRZ XML service: (Callsign fields, Session fields)."""
+        req = urllib.request.Request(QRZ_URL, data=urllib.parse.urlencode(params).encode(),
+                                     headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            root = ET.fromstring(r.read())
+        def fields(tag):
+            el = root.find("{*}" + tag)
+            return {} if el is None else {c.tag.split("}")[-1]: (c.text or "").strip()
+                                          for c in el}
+        return fields("Callsign"), fields("Session")
+
+    def qrz_login(self):
+        user, password = self.logins["qrz"]
+        _, sess = self.qrz_ask({"username": user, "password": password, "agent": QRZ_AGENT})
+        if not sess.get("Key"):
+            err = sess.get("Error") or "no session key"
+            if "limit" in err.lower() or "exceeded" in err.lower():
+                raise LimitError(err)
+            raise LoginError("QRZ.com: %s (click Lookup)" % err[:60])
+        self.qrz_key = sess["Key"]
+
+    def qrz_lookup(self, call):
+        """(name, state, 1, city) or ("", "", 0, "") when QRZ.com has no record."""
+        for attempt in (1, 2):
+            if not self.qrz_key:
+                self.qrz_login()
+            cs, sess = self.qrz_ask({"s": self.qrz_key, "callsign": call, "agent": QRZ_AGENT})
+            err = sess.get("Error", "")
+            if cs.get("call"):
+                name = " ".join(x for x in (cs.get("fname", ""), cs.get("name", "")) if x)
+                return name, cs.get("state", ""), 1, cs.get("addr2", "")
+            if err.lower().startswith("not found"):
+                return "", "", 0, ""
+            if "limit" in err.lower() or "exceeded" in err.lower():
+                raise LimitError(err)
+            if not sess.get("Key") and attempt == 1:      # session ran out: log in again
+                self.qrz_key = None
+                continue
+            raise Exception(err or "no answer")
         return "", "", 0, ""
 
 
@@ -657,7 +765,7 @@ class App:
         self.by_db = tk.BooleanVar(value=False)
         self.weekly = tk.BooleanVar(value=True)
         self.callbook = Callbook()
-        self.hamqth = HamQTH()
+        self.online = Lookup()
         self.seen = {}           # call -> (decodes, first seen), for "decoded twice"
         self.last_check = 0.0    # when "Weekly update" last asked the FCC
         self.local_mode = "country"
@@ -699,9 +807,9 @@ class App:
                         ).pack(side="left", padx=(8, 12))
         self.cb_status = ttk.Label(cb, text=self.callbook.summary())
         self.cb_status.pack(side="left")
-        self.hq_status = ttk.Label(cb, text=self.hamqth.summary())
+        self.hq_status = ttk.Label(cb, text=self.online.summary())
         self.hq_status.pack(side="right")
-        ttk.Button(cb, text="HamQTH", command=self.hamqth_dialog
+        ttk.Button(cb, text="Lookup", command=self.lookup_dialog
                    ).pack(side="right", padx=(12, 6))
 
         legend = ttk.Frame(root, padding=(4, 0, 4, 4))
@@ -776,8 +884,11 @@ class App:
             self.weekly.set(s.get("weekly_callbook", True))
             if s.get("local") in LOCAL_MODES:
                 self.local_mode = s["local"]
-            self.hamqth.configure(s.get("hamqth_user", ""), s.get("hamqth_pass", ""),
-                                  s.get("hamqth_on", False))
+            self.online.configure(
+                s.get("lookup_service", "hamqth"),
+                {"hamqth": (s.get("hamqth_user", ""), s.get("hamqth_pass", "")),
+                 "qrz": (s.get("qrz_user", ""), s.get("qrz_pass", ""))},
+                s.get("lookup_on", s.get("hamqth_on", False)))
         except (OSError, ValueError):
             self.root.geometry(DEFAULT_SIZE)
 
@@ -788,10 +899,13 @@ class App:
                            "new_only": self.new_only.get(), "per_period": self.per_period.get(),
                            "by_db": self.by_db.get(), "hide_worked": self.hide_worked.get(),
                            "local": self.local_mode, "weekly_callbook": self.weekly.get(),
-                           "hamqth_user": self.hamqth.user, "hamqth_pass": self.hamqth.password,
-                           "hamqth_on": self.hamqth.on}, f)
+                           "lookup_service": self.online.service, "lookup_on": self.online.on,
+                           "hamqth_user": self.online.logins["hamqth"][0],
+                           "hamqth_pass": self.online.logins["hamqth"][1],
+                           "qrz_user": self.online.logins["qrz"][0],
+                           "qrz_pass": self.online.logins["qrz"][1]}, f)
             if not WINDOWS:
-                os.chmod(SETTINGS, 0o600)        # it holds the HamQTH password
+                os.chmod(SETTINGS, 0o600)        # it holds the lookup passwords
         except OSError:
             pass
 
@@ -799,34 +913,45 @@ class App:
         self.save_settings()
         self.root.destroy()
 
-    def hamqth_dialog(self):
+    def lookup_dialog(self):
         w = tk.Toplevel(self.root)
-        w.title("HamQTH")
+        w.title("Name lookup")
         w.transient(self.root)
         w.resizable(False, False)
         f = ttk.Frame(w, padding=12)
         f.pack()
-        user = tk.StringVar(value=self.hamqth.user)
-        pw = tk.StringVar(value=self.hamqth.password)
-        on = tk.BooleanVar(value=self.hamqth.on)
+        service = tk.StringVar(value=self.online.service)
+        logins = {k: (tk.StringVar(value=u), tk.StringVar(value=p))
+                  for k, (u, p) in self.online.logins.items()}
+        on = tk.BooleanVar(value=self.online.on)
         ttk.Label(f, text="Names for DX calls (and US calls the FCC file doesn't have)\n"
-                          "come from HamQTH.com. You need a free account there."
-                  ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        ttk.Label(f, text="Callsign").grid(row=1, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(f, textvariable=user, width=20).grid(row=1, column=1, sticky="w")
-        ttk.Label(f, text="Password").grid(row=2, column=0, sticky="w", padx=(0, 8))
-        ttk.Entry(f, textvariable=pw, width=20, show="*").grid(row=2, column=1, sticky="w")
-        ttk.Checkbutton(f, text="Use HamQTH", variable=on).grid(row=3, column=1, sticky="w",
-                                                                pady=(4, 0))
-        ttk.Label(f, text="Data provided by HamQTH.com").grid(row=4, column=0, columnspan=2,
-                                                              sticky="w", pady=(10, 0))
+                          "come from HamQTH.com or QRZ.com. You need an account there\n"
+                          "(a free one works at both)."
+                  ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        ttk.Label(f, text="Callsign").grid(row=1, column=1, sticky="w")
+        ttk.Label(f, text="Password").grid(row=1, column=2, sticky="w")
+        for i, key in enumerate(SERVICES):
+            r = i + 2
+            ttk.Radiobutton(f, text=SERVICES[key], value=key, variable=service
+                            ).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
+            ttk.Entry(f, textvariable=logins[key][0], width=16).grid(row=r, column=1,
+                                                                    sticky="w", padx=(0, 6))
+            ttk.Entry(f, textvariable=logins[key][1], width=16, show="*").grid(row=r, column=2,
+                                                                              sticky="w")
+        ttk.Checkbutton(f, text="Look up names", variable=on).grid(row=4, column=0, columnspan=3,
+                                                                   sticky="w", pady=(6, 0))
+        credit = ttk.Label(f, text=CREDIT[service.get()])
+        credit.grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        service.trace_add("write", lambda *a: credit.config(text=CREDIT[service.get()]))
 
         def save():
-            self.hamqth.configure(user.get().strip().upper(), pw.get(), on.get())
+            self.online.configure(service.get(),
+                                  {k: (u.get().strip().upper(), p.get())
+                                   for k, (u, p) in logins.items()}, on.get())
             self.save_settings()
             w.destroy()
         b = ttk.Frame(f)
-        b.grid(row=5, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        b.grid(row=6, column=0, columnspan=3, sticky="e", pady=(10, 0))
         ttk.Button(b, text="Save", command=save).pack(side="left", padx=(0, 6))
         ttk.Button(b, text="Cancel", command=w.destroy).pack(side="left")
         w.grab_set()
@@ -891,13 +1016,13 @@ class App:
         self.sock.setblocking(False)
 
     def maybe_lookup(self, d):
-        """Queue a HamQTH lookup, but only for stations that matter (keeps it small
+        """Queue a name lookup, but only for stations that matter (keeps it small
         on a busy band): calling CQ, calling me, or a new country / new on the band.
         A station must be decoded twice first (drops false decodes), unless it calls me."""
-        if not self.hamqth.on or not d["call"] or d["name"]:
+        if not self.online.on or not d["call"] or d["name"]:
             return
         key = base_call(d["call"])
-        if not key or not CALLISH.match(key) or "." in key or self.hamqth.get(key):
+        if not key or not CALLISH.match(key) or "." in key or self.online.get(key):
             return
         me = "me" in d["tags"]
         alert = bool({"new", "newband"} & set(d["tags"]))
@@ -911,18 +1036,19 @@ class App:
         if len(self.seen) > 5000:
             self.seen = {k: v for k, v in self.seen.items() if now - v[1] < 600}
         if me:
-            self.hamqth.want(key, 0)
+            self.online.want(key, 0)
         elif n + 1 >= 2:
-            self.hamqth.want(key, 1 if alert else 2)
+            self.online.want(key, 1 if alert else 2)
 
     def take_lookups(self):
-        """Answers from the HamQTH thread: fill in the rows already on screen."""
+        """Answers from the lookup thread: fill in the rows already on screen."""
         while True:
             try:
-                call, row = self.hamqth.results.get_nowait()
+                call, row, service = self.online.results.get_nowait()
             except queue.Empty:
                 return
-            self.hamqth.names[call] = row
+            self.online.names[call] = row
+            self.online.source[call] = service
             if not row[2]:
                 continue
             for d in self.store:
@@ -996,7 +1122,7 @@ class App:
         last = d["msg"].upper().split()[-1:] or [""]
         rec = self.callbook.get(call) if call else None
         if not rec and call:
-            h = self.hamqth.get(base_call(call))
+            h = self.online.get(base_call(call))
             if h and h[2]:
                 rec = (h[0], h[1])
         d.update(call=call, grid=grid, cq=cq, ent=ent, end73=last[0] in ("73", "RR73"),
@@ -1149,7 +1275,7 @@ class App:
             self.last_check = time.time()
             self.callbook.start(force=False)
         self.cb_status.config(text=self.callbook.summary())
-        self.hq_status.config(text=self.hamqth.summary())
+        self.hq_status.config(text=self.online.summary())
         self.root.after(1000, self.tick)
 
     # -- click -> WSJT-X Reply
