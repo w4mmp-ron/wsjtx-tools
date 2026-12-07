@@ -157,9 +157,9 @@ With `127.0.0.1` only one program can listen. If the window says "Address alread
 
 Clicking a line still works: the reply goes straight back to WSJT-X. To go back, set UDP Server to `127.0.0.1` again, then restart WSJT-X and decode-split.
 
-The countries come from WSJT-X's own `cty.dat`, and worked-before from your WSJT-X log (`~/.local/share/WSJT-X/wsjtx_log.adi`): a call counts as worked on a band when the log has a contact with that call on that band, any mode. Contacts you log while decode-split is running count straight away. The window size and the tick boxes are kept in `~/.config/decode-split.json`.
+The countries come from WSJT-X's own `cty.dat`: the newer copy WSJT-X downloads (Settings → Colors → Download latest cty.dat) if you have pressed that, otherwise the one installed with WSJT-X (`/usr/share/wsjtx`, or `share\wsjtx` in the WSJT-X folder on Windows). The right end of the colour legend row says which one is in use; if neither is found it says so in red, and every station lands in DX until you download it. Worked-before comes from your WSJT-X log (`~/.local/share/WSJT-X/wsjtx_log.adi`): a call counts as worked on a band when the log has a contact with that call on that band, any mode. Contacts you log while decode-split is running count straight away. The window size and the tick boxes are kept in `~/.config/decode-split.json`.
 
-On Windows the same files are in `%LOCALAPPDATA%\WSJT-X\` (WSJT-X's settings, `cty.dat` and log), and decode-split keeps its own settings in `%APPDATA%\decode-split.json`.
+On Windows the same files are in `%LOCALAPPDATA%\WSJT-X\` (WSJT-X's settings, downloaded `cty.dat` and log), and decode-split keeps its own settings in `%APPDATA%\decode-split.json`.
 
 ---
 

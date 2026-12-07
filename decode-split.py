@@ -65,7 +65,8 @@ QRZ_AGENT = "decode-split-1.7.0"
 SERVICES = {"hamqth": "HamQTH", "qrz": "QRZ.com"}
 CREDIT = {"hamqth": "Data provided by HamQTH.com", "qrz": "Data from QRZ.com"}
 CHECK_EVERY = 24 * 3600      # "Weekly update": ask the FCC once a day whether a new file is out
-CTY = os.path.join(WSJTX_DIR, "cty.dat")
+CTY = os.path.join(WSJTX_DIR, "cty.dat")   # WSJT-X's downloaded copy (Settings -> Colors)
+CTY_HINT = "in WSJT-X press Settings → Colors → Download latest cty.dat"
 ADIF = os.path.join(WSJTX_DIR, "wsjtx_log.adi")
 MAGIC = 0xADBCCBDA
 MAX_ROWS = 300
@@ -92,10 +93,36 @@ def band_of(mhz):
 
 # ----------------------------------------------------------------------------- cty.dat
 
+def find_cty():
+    """(path, "downloaded" | "installed") of WSJT-X's cty.dat, or (None, None).
+    The copy in WSJT-X's data folder exists only after Settings -> Colors -> Download latest
+    cty.dat, and is the newer one; otherwise use the copy installed with WSJT-X."""
+    if os.path.isfile(CTY):
+        return CTY, "downloaded"
+    dirs = []
+    if WINDOWS:
+        exe = wsjtx_exe()                       # ...\wsjtx\bin\wsjtx.exe -> ...\wsjtx\share\wsjtx
+        if exe:
+            dirs.append(os.path.join(os.path.dirname(os.path.dirname(exe)), "share", "wsjtx"))
+        dirs.append("C:\\WSJT\\wsjtx\\share\\wsjtx")            # the installer's default
+        for pf in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+            if os.environ.get(pf):
+                dirs.append(os.path.join(os.environ[pf], "wsjtx", "share", "wsjtx"))
+    else:
+        dirs += ["/usr/share/wsjtx", "/usr/local/share/wsjtx"]
+    for d in dirs:
+        p = os.path.join(d, "cty.dat")
+        if os.path.isfile(p):
+            return p, "installed"
+    return None, None
+
+
 class Cty:
     def __init__(self, path):
         self.prefix = {}
         self.exact = {}
+        if not path:
+            return
         try:
             text = open(path, encoding="latin-1").read()
         except OSError:
@@ -744,12 +771,9 @@ LEGEND = [("CQ", BG["cq"], "black"), ("New country", BG["new"], "black"),
 class App:
     def __init__(self, root):
         self.root = root
-        self.cty = Cty(CTY)
-        self.worked = Worked(self.cty)
         self.mycall = self.read_mycall()
-        self.home = self.cty.lookup(self.mycall) if self.mycall else None
-        self.home_found = self.home is not None
-        self.home = self.home or FALLBACK_HOME
+        self.cty_retry = 0.0
+        self.load_cty()
         self.band = ""
         self.mode = ""
         self.wsjtx_addr = None
@@ -817,6 +841,9 @@ class App:
         for text, bg, fg in LEGEND:
             tk.Label(legend, text=" %s " % text, bg=bg, fg=fg, font=HEAD_FONT,
                      relief="solid", borderwidth=1).pack(side="left", padx=(0, 6))
+        self.cty_status = tk.Label(legend, text="", font=FONT)
+        self.cty_status.pack(side="right")
+        self.show_cty()
 
         pane = ttk.PanedWindow(root, orient="horizontal")
         pane.pack(fill="both", expand=True)
@@ -1084,6 +1111,14 @@ class App:
         self.wsjtx_addr = addr
         self.wsjtx_id = ident
         self.last_packet = time.time()
+        if not self.cty_path and self.last_packet - self.cty_retry > 10:
+            # no cty.dat at start: WSJT-X may not have been running (we find its folder
+            # from wsjtx.exe), or it has been downloaded since
+            self.cty_retry = self.last_packet
+            if find_cty()[0]:
+                self.load_cty()
+                self.show_local()
+                self.recolour()
         if kind == 1:                 # status
             mhz = r.u64() / 1e6
             self.mode = r.utf8()
@@ -1219,6 +1254,24 @@ class App:
             return d["ent"][1] == self.home[1]
         return d["ent"][0] == self.home[0]
 
+    def load_cty(self):
+        """(Re)load WSJT-X's cty.dat; it decides each station's country and our own."""
+        self.cty_path, self.cty_kind = find_cty()
+        self.cty = Cty(self.cty_path)
+        self.worked = Worked(self.cty)
+        self.home = self.cty.lookup(self.mycall) if self.mycall else None
+        self.home_found = self.home is not None
+        self.home = self.home or FALLBACK_HOME
+        if hasattr(self, "cty_status"):
+            self.show_cty()
+
+    def show_cty(self):
+        if not self.cty_path:
+            self.cty_status.config(text="cty.dat not found: " + CTY_HINT, fg="red")
+            return
+        day = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(self.cty_path)))
+        self.cty_status.config(text="cty.dat: %s by WSJT-X, %s" % (self.cty_kind, day), fg="black")
+
     def show_local(self):
         if self.local_mode == "continent":
             title = CONTINENTS.get(self.home[1], self.home[1])
@@ -1226,7 +1279,9 @@ class App:
         else:
             title = self.home[0]
             cols = ("utc", "db", "call", "grid", "name", "state", "msg")
-        if not self.home_found:
+        if not self.cty_path:
+            title += "  (no cty.dat, so no countries: see above)"
+        elif not self.home_found:
             title += "  (MyCall not set in WSJT-X)" if not self.mycall else \
                 "  (%s not found in cty.dat)" % self.mycall
         self.us.master.configure(text=title)
@@ -1316,37 +1371,57 @@ class App:
             pass
 
 
-def wsjtx_windows():
-    """[(hwnd, title)] of the visible WSJT-X windows (Windows only)."""
+def _exe_of_window(hwnd):
+    """Full path of the program that owns window hwnd, or "" (Windows only)."""
     import ctypes
     from ctypes import wintypes
     user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    h = kernel32.OpenProcess(0x1000, False, pid.value)           # QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(520)
+        size = wintypes.DWORD(len(buf))
+        if not kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return ""
+        return buf.value
+    finally:
+        kernel32.CloseHandle(h)
 
-    def is_wsjtx(hwnd):
-        pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        h = kernel32.OpenProcess(0x1000, False, pid.value)       # QUERY_LIMITED_INFORMATION
-        if not h:
-            return False
-        try:
-            buf = ctypes.create_unicode_buffer(520)
-            size = wintypes.DWORD(len(buf))
-            if not kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-                return False
-            return os.path.basename(buf.value).lower() == "wsjtx.exe"
-        finally:
-            kernel32.CloseHandle(h)
 
+def _wsjtx_window_list():
+    """[(hwnd, title, exe path)] of the visible WSJT-X windows (Windows only)."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
     found = []
 
     def each(hwnd, _):
-        if user32.IsWindowVisible(hwnd) and is_wsjtx(hwnd):
-            t = ctypes.create_unicode_buffer(256)
-            user32.GetWindowTextW(hwnd, t, 256)
-            found.append((hwnd, t.value))
+        if user32.IsWindowVisible(hwnd):
+            exe = _exe_of_window(hwnd)
+            if os.path.basename(exe).lower() == "wsjtx.exe":
+                t = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(hwnd, t, 256)
+                found.append((hwnd, t.value, exe))
         return True
     user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each), 0)
     return found
+
+
+def wsjtx_windows():
+    """[(hwnd, title)] of the visible WSJT-X windows (Windows only)."""
+    return [(h, t) for h, t, _ in _wsjtx_window_list()]
+
+
+def wsjtx_exe():
+    """Path of the running wsjtx.exe, or None (Windows only; None if WSJT-X isn't open)."""
+    try:
+        found = _wsjtx_window_list()
+    except Exception:
+        return None
+    return found[0][2] if found else None
 
 
 def wsjtx_to_front():
